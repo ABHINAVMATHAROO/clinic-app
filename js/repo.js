@@ -23,8 +23,6 @@ export async function getDoctorAvailability() {
 }
 
 export async function getAppointmentsInRange(startISO, endISO) {
-  // For now, we read by start time window.
-  // Later we’ll improve security rules + indexes.
   const col = collection(db, "appointments");
   const q = query(
     col,
@@ -34,6 +32,7 @@ export async function getAppointmentsInRange(startISO, endISO) {
   const snap = await getDocs(q);
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
+
 
 export async function getSlotLocksInRange(startISO, endISO) {
   const col = collection(db, "slot_locks");
@@ -45,4 +44,16 @@ export async function getSlotLocksInRange(startISO, endISO) {
   const snap = await getDocs(q);
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
+
+export async function getBookedSlotsInRange(startISO, endISO) {
+  const col = collection(db, "booked_slots");
+  const q = query(
+    col,
+    where("start", ">=", startISO),
+    where("start", "<", endISO)
+  );
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
 

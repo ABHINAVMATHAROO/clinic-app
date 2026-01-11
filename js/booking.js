@@ -1,22 +1,10 @@
-    import { db } from "./firebase-init.js";
-import {
-  collection,
-  doc,
-  runTransaction,
-  serverTimestamp,
-} from "https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore.js";
+import { db } from "./firebase-init.js";
+import { doc, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore.js";
 
-// Firestore doc IDs can contain ":" and ".", but we’ll sanitize anyway.
 function makeSlotId(startISO) {
   return startISO.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
-/**
- * Books a slot using a Firestore transaction to prevent double booking.
- * Creates:
- *  - slot_locks/{slotId}
- *  - appointments/{appointmentId}
- */
 export async function bookSlotTransactional({ startISO, endISO, patientName, patientPhone }) {
   if (!startISO || !endISO) throw new Error("Missing slot time.");
   if (!patientName?.trim()) throw new Error("Patient name is required.");
@@ -24,27 +12,24 @@ export async function bookSlotTransactional({ startISO, endISO, patientName, pat
 
   const slotId = makeSlotId(startISO);
 
-  const lockRef = doc(db, "slot_locks", slotId);
-  const apptRef = doc(collection(db, "appointments")); // generate ID client-side
+  const bookedRef = doc(db, "booked_slots", slotId);
+  const apptRef = doc(db, "appointments", slotId);
 
   const result = await runTransaction(db, async (tx) => {
-    const lockSnap = await tx.get(lockRef);
-
-    if (lockSnap.exists()) {
+    const bookedSnap = await tx.get(bookedRef);
+    if (bookedSnap.exists()) {
       throw new Error("This slot was just booked by someone else. Please pick another time.");
     }
 
-    // 1) Create lock
-    tx.set(lockRef, {
-      slotId,
+    // 1) public slot block (no PII)
+    tx.set(bookedRef, {
       start: startISO,
       end: endISO,
       status: "booked",
-      appointmentId: apptRef.id,
       createdAt: serverTimestamp(),
     });
 
-    // 2) Create appointment
+    // 2) private appointment detail (PII)
     tx.set(apptRef, {
       slotId,
       start: startISO,
@@ -55,7 +40,7 @@ export async function bookSlotTransactional({ startISO, endISO, patientName, pat
       createdAt: serverTimestamp(),
     });
 
-    return { appointmentId: apptRef.id, slotId };
+    return { slotId };
   });
 
   return result;

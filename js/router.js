@@ -1,10 +1,10 @@
 import { watchAuth, loginGoogle, loginEmail, signupEmail, logout, requireAuthOrMessage } from "./auth.js";
 import { runSmokeTest } from "./smoke-test.js";
-import { getPublicConfig, getDoctorAvailability, getAppointmentsInRange } from "./repo.js";
-import { generateSlotsForRange, excludeBookedSlots } from "./slots.js";
+import { getPublicConfig, getDoctorAvailability } from "./repo.js";
+import { generateSlotsForRange } from "./slots.js";
 import { loadAvailability, saveAvailability } from "./admin-availability.js";
 import { bookSlotTransactional } from "./booking.js";
-import { getSlotLocksInRange } from "./repo.js";
+import { getBookedSlotsInRange, getAppointmentsInRange} from "./repo.js";
 
 
 const appEl = document.getElementById("app");
@@ -48,12 +48,41 @@ function adminPage() {
           <button id="logoutBtn">Logout</button>
         </div>
 
+        <h3 style="margin-top:18px;">Booked Appointments (Next 7 days)</h3>
+        <div class="row" style="margin-top:12px;">
+          <button id="loadApptsBtn">Load appointments</button>
+        </div>
+        <div id="apptsOut" style="margin-top:12px;"></div>
+
         <pre id="adminOut" style="margin-top:12px; white-space:pre-wrap;"></pre>
       </div>
     `,
-    () => `...` // keep your existing login UI block here unchanged
+    () => `
+      <div class="card">
+        <h2>Doctor Login</h2>
+
+        <div class="row" style="margin-top:12px;">
+          <button id="loginGoogleBtn">Continue with Google</button>
+        </div>
+
+        <hr style="margin:16px 0;" />
+
+        <div class="row">
+          <input id="email" placeholder="Email" />
+          <input id="password" type="password" placeholder="Password" />
+        </div>
+
+        <div class="row" style="margin-top:12px;">
+          <button id="loginEmailBtn">Login</button>
+          <button id="signupEmailBtn">Sign up</button>
+        </div>
+
+        <pre id="authOut" style="margin-top:12px; white-space:pre-wrap;"></pre>
+      </div>
+    `
   );
 }
+
 
 
 function render() {
@@ -93,11 +122,8 @@ async function wirePatient() {
     rangeEndLocal.setDate(rangeEndLocal.getDate() + days);
     const rangeEndISO = rangeEndLocal.toISOString();
 
-    debugOut.textContent = "Loading appointments + slot locks...";
-    const [appts, locks] = await Promise.all([
-      getAppointmentsInRange(rangeStartISO, rangeEndISO),
-      getSlotLocksInRange(rangeStartISO, rangeEndISO),
-    ]);
+    debugOut.textContent = "Loading booked slots...";
+    const booked = await getBookedSlotsInRange(rangeStartISO, rangeEndISO);
 
     debugOut.textContent = "Generating slots...";
     const slots = generateSlotsForRange({
@@ -108,12 +134,10 @@ async function wirePatient() {
       slotDurationMin,
     });
 
-    // Exclude by appointments (already booked)
-    let available = excludeBookedSlots(slots, appts);
-
-    // Exclude by locks too (prevents UI from showing recently reserved slots)
-    const lockedStartSet = new Set((locks ?? []).map(l => l.start));
-    available = available.filter(s => !lockedStartSet.has(s.startISO));
+    // Available = all generated slots MINUS booked slots
+    let available = slots;
+    const bookedStartSet = new Set((booked ?? []).map(b => b.start));
+    available = available.filter(s => !bookedStartSet.has(s.startISO));
 
     // Render
     const byDate = new Map();
@@ -142,8 +166,7 @@ async function wirePatient() {
     debugOut.textContent = JSON.stringify({
       slotDurationMin,
       totalSlotsGenerated: slots.length,
-      totalAppointments: appts.length,
-      totalLocks: locks.length,
+      totalBookedSlots: booked.length,
       totalAvailable: available.length,
     }, null, 2);
 
@@ -246,6 +269,8 @@ function wireAdmin() {
   const saveAvailBtn = document.getElementById("saveAvailBtn");
   const availJson = document.getElementById("availJson");
   const adminOut = document.getElementById("adminOut");
+  const loadApptsBtn = document.getElementById("loadApptsBtn");
+  const apptsOut = document.getElementById("apptsOut");
 
 
   loginGoogleBtn?.addEventListener("click", async () => {
@@ -286,6 +311,7 @@ function wireAdmin() {
     try {
       await logout();
       location.hash = "#/admin";
+      render();
     } catch {}
   });
 
@@ -326,6 +352,46 @@ function wireAdmin() {
       adminOut.textContent =
         "Save failed:\n" + (e?.message ?? String(e));
     }
+  });
+
+  loadApptsBtn?.addEventListener("click", async () => {
+  apptsOut.innerHTML = "Loading...";
+  try {
+    const start = new Date();
+    start.setHours(0,0,0,0);
+    const startISO = start.toISOString();
+
+    const end = new Date(start);
+    end.setDate(end.getDate() + 7);
+    const endISO = end.toISOString();
+
+    const appts = await getAppointmentsInRange(startISO, endISO);
+
+    if (!appts.length) {
+      apptsOut.innerHTML = "<small>No appointments.</small>";
+      return;
+    }
+
+    // Sort by start time
+    appts.sort((a,b) => new Date(a.start) - new Date(b.start));
+
+    apptsOut.innerHTML = `
+      <div>
+        ${appts.map(a => {
+          const when = new Date(a.start).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+          return `
+            <div class="card" style="margin-top:10px;">
+              <div><b>${when}</b></div>
+              <div>${a.patientName ?? "(no name)"} • ${a.patientPhone ?? ""}</div>
+              <div><small>Status: ${a.status ?? "booked"}</small></div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+  } catch (e) {
+    apptsOut.innerHTML = `<pre style="white-space:pre-wrap;">Failed:\n${e?.message ?? String(e)}</pre>`;
+  }
   });
 
 
