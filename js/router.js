@@ -1,11 +1,11 @@
 import { watchAuth, loginGoogle, loginEmail, signupEmail, logout, requireAuthOrMessage } from "./auth.js";
 import { runSmokeTest } from "./smoke-test.js";
 import { getPublicConfig, getDoctorAvailability } from "./repo.js";
-import { generateSlotsForRange } from "./slots.js";
+import { generateSlotsForRange, toISODateLocal } from "./slots.js";
 import { loadAvailability, saveAvailability } from "./admin-availability.js";
 import { bookSlotTransactional } from "./booking.js";
 import { getBookedSlotsInRange, getAppointmentsInRange} from "./repo.js";
-
+import { setAppointmentStatus, cancelAndReopen } from "./appointments-admin.js";
 
 const appEl = document.getElementById("app");
 
@@ -37,24 +37,51 @@ function adminPage() {
         <h2>Doctor Dashboard</h2>
         <p>Logged in as: <b>${user.email ?? "(no email)"}</b></p>
 
-        <h3 style="margin-top:16px;">Weekly Availability (JSON)</h3>
-        <p><small>Edit and Save. Format: mon..sun → [{start,end}] in HH:MM.</small></p>
+        <div class="tabs" style="margin-top:16px;">
+          <div class="row">
+            <button class="tabBtn" data-tab="today">Upcoming Appointments</button>
+            <button class="tabBtn" data-tab="dashboard">Dashboard</button>
+            <button class="tabBtn" data-tab="admin">Admin</button>
+          </div>
 
-        <textarea id="availJson" rows="14" style="width:100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;"></textarea>
+          <div id="tab-today" class="tab-panel" style="margin-top:12px;">
+            <div class="row">
+              <button id="loadApptsBtn">Load appointments</button>
+            </div>
+            <div id="apptsOut" style="margin-top:12px;"></div>
+          </div>
 
-        <div class="row" style="margin-top:12px;">
-          <button id="loadAvailBtn">Load</button>
-          <button id="saveAvailBtn">Save</button>
-          <button id="logoutBtn">Logout</button>
+          <div id="tab-dashboard" class="tab-panel" style="margin-top:12px;">
+            <div class="row">
+              <label>
+                Range
+                <select id="dashRange">
+                  <option value="week">This week</option>
+                  <option value="month">This month</option>
+                  <option value="year">This year</option>
+                </select>
+              </label>
+              <button id="loadDashBtn">Load stats</button>
+            </div>
+            <div id="dashOut" style="margin-top:12px;"></div>
+            <div id="dashChart" style="margin-top:12px;"></div>
+          </div>
+
+          <div id="tab-admin" class="tab-panel" style="margin-top:12px;">
+            <h3>Weekly Availability (JSON)</h3>
+            <p><small>Edit and Save. Format: mon..sun ?+' [{start,end}] in HH:MM.</small></p>
+
+            <textarea id="availJson" rows="14" style="width:100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;"></textarea>
+
+            <div class="row" style="margin-top:12px;">
+              <button id="loadAvailBtn">Load</button>
+              <button id="saveAvailBtn">Save</button>
+              <button id="logoutBtn">Logout</button>
+            </div>
+
+            <pre id="adminOut" style="margin-top:12px; white-space:pre-wrap;"></pre>
+          </div>
         </div>
-
-        <h3 style="margin-top:18px;">Booked Appointments (Next 7 days)</h3>
-        <div class="row" style="margin-top:12px;">
-          <button id="loadApptsBtn">Load appointments</button>
-        </div>
-        <div id="apptsOut" style="margin-top:12px;"></div>
-
-        <pre id="adminOut" style="margin-top:12px; white-space:pre-wrap;"></pre>
       </div>
     `,
     () => `
@@ -139,6 +166,14 @@ async function wirePatient() {
     const bookedStartSet = new Set((booked ?? []).map(b => b.start));
     available = available.filter(s => !bookedStartSet.has(s.startISO));
 
+    // Hide past slots for today
+    const now = new Date();
+    const todayIsoDate = toISODateLocal(now);
+    available = available.filter(s => {
+      if (s.isoDate !== todayIsoDate) return true;
+      return new Date(s.startISO) > now;
+    });
+
     // Render
     const byDate = new Map();
     for (const s of available) {
@@ -218,18 +253,24 @@ async function wirePatient() {
       try {
         const patientName = document.getElementById("pName")?.value ?? "";
         const patientPhone = document.getElementById("pPhone")?.value ?? "";
+        const phoneDigits = patientPhone.replace(/\D/g, "");
+
+        if (phoneDigits.length !== 10) {
+          out.textContent = "Please enter a 10 digit phone number.";
+          return;
+        }
 
         const res = await bookSlotTransactional({
           startISO: selectedSlot.startISO,
           endISO: selectedSlot.endISO,
           patientName,
-          patientPhone,
+          patientPhone: phoneDigits,
         });
 
         // refresh slots
         selectedSlot = null;
         await loadSlots();
-        renderBookingPanel(`Booked ✅\nAppointment ID: ${res.appointmentId}`);
+        renderBookingPanel(`Booked ✅\nAppointment ID: ${res.slotId}`);
       } catch (e) {
         out.textContent = "Booking failed:\n" + (e?.message ?? String(e));
       }
@@ -271,7 +312,125 @@ function wireAdmin() {
   const adminOut = document.getElementById("adminOut");
   const loadApptsBtn = document.getElementById("loadApptsBtn");
   const apptsOut = document.getElementById("apptsOut");
+  const dashRange = document.getElementById("dashRange");
+  const loadDashBtn = document.getElementById("loadDashBtn");
+  const dashOut = document.getElementById("dashOut");
+  const dashChart = document.getElementById("dashChart");
+  const tabButtons = Array.from(document.querySelectorAll(".tabBtn"));
+  const tabPanels = Array.from(document.querySelectorAll(".tab-panel"));
 
+  function setActiveTab(name) {
+    for (const btn of tabButtons) {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === name);
+    }
+    for (const panel of tabPanels) {
+      panel.classList.toggle("active", panel.id === `tab-${name}`);
+    }
+  }
+
+  tabButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.getAttribute("data-tab");
+      if (name) setActiveTab(name);
+    });
+  });
+
+  setActiveTab("today");
+
+  function getDashboardRange(rangeKey) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    let start = new Date(today);
+    let end = new Date(today);
+
+    if (rangeKey === "week") {
+      const offset = (today.getDay() + 6) % 7; // Monday=0
+      start.setDate(today.getDate() - offset);
+      end = new Date(start);
+      end.setDate(start.getDate() + 6);
+    } else if (rangeKey === "month") {
+      start = new Date(today.getFullYear(), today.getMonth(), 1);
+      end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+    } else if (rangeKey === "year") {
+      start = new Date(today.getFullYear(), 0, 1);
+      end = new Date(today.getFullYear(), 11, 31);
+    }
+
+    end.setHours(23, 59, 59, 999);
+    return { start, end };
+  }
+
+  function renderWeekChart(appts, start, end) {
+    const maxBarHeight = 120;
+    const counts = [];
+    const labels = [];
+
+    const cur = new Date(start);
+    while (cur <= end) {
+      const label = cur.toLocaleDateString([], { weekday: "short" });
+      labels.push(label);
+      counts.push(0);
+      cur.setDate(cur.getDate() + 1);
+    }
+
+    for (const a of appts) {
+      const d = new Date(a.start);
+      const dayIndex = Math.floor((d - start) / (24 * 60 * 60 * 1000));
+      if (dayIndex >= 0 && dayIndex < counts.length) counts[dayIndex] += 1;
+    }
+
+    const maxCount = Math.max(1, ...counts);
+    let html = `<div class="dash-chart">`;
+    for (let i = 0; i < counts.length; i++) {
+      const height = Math.round((counts[i] / maxCount) * maxBarHeight);
+      html += `
+        <div class="dash-bar-col">
+          <div class="dash-bar" style="height:${height}px"></div>
+          <div class="dash-bar-label">${labels[i]}</div>
+          <div class="dash-bar-count">${counts[i]}</div>
+        </div>
+      `;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  async function loadDashboard() {
+    if (!dashOut) return;
+    dashOut.textContent = "Loading...";
+    if (dashChart) dashChart.innerHTML = "";
+
+    try {
+      const rangeKey = dashRange?.value ?? "week";
+      const { start, end } = getDashboardRange(rangeKey);
+      const appts = await getAppointmentsInRange(start.toISOString(), end.toISOString());
+
+      const total = appts.length;
+      const completed = appts.filter(a => (a.status ?? "booked") === "completed").length;
+      const cancelled = appts.filter(a => (a.status ?? "booked") === "cancelled").length;
+
+      const completedPct = total ? ((completed / total) * 100).toFixed(1) : "0.0";
+      const cancelledPct = total ? ((cancelled / total) * 100).toFixed(1) : "0.0";
+
+      dashOut.innerHTML = `
+        <div class="card">
+          <div><b>Booked:</b> ${total}</div>
+          <div><b>Completed:</b> ${completed} (${completedPct}%)</div>
+          <div><b>Cancelled:</b> ${cancelled} (${cancelledPct}%)</div>
+        </div>
+      `;
+
+      if (rangeKey === "week" && dashChart) {
+        dashChart.innerHTML = renderWeekChart(appts, start, end);
+      }
+    } catch (e) {
+      dashOut.innerHTML = `<pre style="white-space:pre-wrap;">Failed:\n${e?.message ?? String(e)}</pre>`;
+    }
+  }
+
+  loadDashBtn?.addEventListener("click", loadDashboard);
+  dashRange?.addEventListener("change", loadDashboard);
 
   loginGoogleBtn?.addEventListener("click", async () => {
     authOut.textContent = "Signing in with Google...";
@@ -365,7 +524,9 @@ function wireAdmin() {
     end.setDate(end.getDate() + 7);
     const endISO = end.toISOString();
 
-    const appts = await getAppointmentsInRange(startISO, endISO);
+    let appts = await getAppointmentsInRange(startISO, endISO);
+
+    appts = appts.filter(a => (a.status ?? "booked") !== "cancelled");
 
     if (!appts.length) {
       apptsOut.innerHTML = "<small>No appointments.</small>";
@@ -374,24 +535,80 @@ function wireAdmin() {
 
     // Sort by start time
     appts.sort((a,b) => new Date(a.start) - new Date(b.start));
+    const groups = new Map();
+    for (const a of appts) {
+      const dateKey = new Date(a.start).toLocaleDateString([], { dateStyle: "full" });
+      if (!groups.has(dateKey)) groups.set(dateKey, []);
+      groups.get(dateKey).push(a);
+    }
 
-    apptsOut.innerHTML = `
-      <div>
-        ${appts.map(a => {
-          const when = new Date(a.start).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-          return `
-            <div class="card" style="margin-top:10px;">
-              <div><b>${when}</b></div>
-              <div>${a.patientName ?? "(no name)"} • ${a.patientPhone ?? ""}</div>
-              <div><small>Status: ${a.status ?? "booked"}</small></div>
+    let html = "";
+    for (const [dateKey, list] of groups.entries()) {
+      html += `<h3 style="margin-top:14px;">${dateKey}</h3>`;
+      html += list.map(a => {
+        const when = new Date(a.start).toLocaleTimeString([], { timeStyle: "short" });
+        const status = a.status ?? "booked";
+        const isCompleted = status === "completed";
+        const cardClass = isCompleted ? "card appt-completed" : "card";
+        const disabledAttr = isCompleted ? "disabled" : "";
+        return `
+          <div class="${cardClass}" style="margin-top:10px;">
+            <div><b>${when}</b></div>
+            <div>${a.patientName ?? "(no name)"} - ${a.patientPhone ?? ""}</div>
+            <div><small>Status: <b>${status}</b></small></div>
+
+            <div class="row" style="margin-top:10px;">
+
+              <button class="apptActionBtn"
+                      data-apptid="${a.id}"
+                      data-slotid="${a.slotId ?? a.id}"
+                      data-action="completed" ${disabledAttr}>Complete</button>
+
+              <button class="apptActionBtn"
+                      data-apptid="${a.id}"
+                      data-slotid="${a.slotId ?? a.id}"
+                      data-action="cancelled" ${disabledAttr}>Cancel / No-show</button>
+
             </div>
-          `;
-        }).join("")}
-      </div>
-    `;
+          </div>
+        `;
+      }).join("");
+    }
+
+    apptsOut.innerHTML = html;
+
   } catch (e) {
     apptsOut.innerHTML = `<pre style="white-space:pre-wrap;">Failed:\n${e?.message ?? String(e)}</pre>`;
   }
+  });
+
+  apptsOut?.addEventListener("click", async (e) => {
+    const btn = e.target?.closest?.(".apptActionBtn");
+    if (!btn) return;
+
+    const slotId = btn.getAttribute("data-slotid");
+    const action = btn.getAttribute("data-action");
+
+    try {
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = "Updating...";
+
+      if (action === "cancelled") {
+        await cancelAndReopen({ slotId });
+      } else {
+        await setAppointmentStatus({ slotId, status: action });
+      }
+
+      // Reload list so the status updates on screen
+      document.getElementById("loadApptsBtn")?.click();
+
+      btn.textContent = oldText;
+    } catch (err) {
+      alert(err?.message ?? String(err));
+    } finally {
+      btn.disabled = false;
+    }
   });
 
 
