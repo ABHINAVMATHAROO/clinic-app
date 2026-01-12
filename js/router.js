@@ -1,4 +1,4 @@
-import { watchAuth, loginEmail, signupEmail, logout, requireAuthOrMessage } from "./auth.js";
+import { watchAuth, loginEmail, logout, requireAuthOrMessage } from "./auth.js";
 import { runSmokeTest } from "./smoke-test.js";
 import { getPublicConfig, getDoctorAvailability } from "./repo.js";
 import { generateSlotsForRange, generateSlotsForDate, toISODateLocal } from "./slots.js";
@@ -147,7 +147,6 @@ function adminPage(isAuthReady) {
             <label for="password">Password</label>
             <input id="password" type="password" placeholder="Password" />
             <button id="loginEmailBtn">Login</button>
-            <button id="signupEmailBtn" class="btn-secondary">Sign up</button>
           </div>
 
           <pre id="authOut" style="margin-top:12px; white-space:pre-wrap;"></pre>
@@ -843,7 +842,6 @@ async function wirePatient() {
 
 function wireAdmin() {
   const loginEmailBtn = document.getElementById("loginEmailBtn");
-  const signupEmailBtn = document.getElementById("signupEmailBtn");
   const logoutBtn = document.getElementById("logoutBtn");
   const authOut = document.getElementById("authOut");
   const loadAvailBtn = document.getElementById("loadAvailBtn");
@@ -1004,17 +1002,6 @@ function wireAdmin() {
     }
   });
 
-  signupEmailBtn?.addEventListener("click", async () => {
-    const email = document.getElementById("email")?.value?.trim();
-    const password = document.getElementById("password")?.value;
-    authOut.textContent = "Signing up...";
-    try {
-      await signupEmail(email, password);
-      authOut.textContent = "Signed up & logged in.";
-    } catch (e) {
-      authOut.textContent = "Signup failed:\n" + (e?.message ?? String(e));
-    }
-  });
 
   logoutBtn?.addEventListener("click", async () => {
     try {
